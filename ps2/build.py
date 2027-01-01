@@ -26,6 +26,20 @@ def patch_platform():
     with open(PLATFORM_H, "w") as f:
         f.write(text)
 
+def patch_cpp():
+    """No EE uint32_t e "long": ajusta as linhas que exigem o mesmo tipo."""
+    for path, old, new in (
+            ("port/fast3d/gfx_sdl2.cpp",
+             "static_cast<int*>", "reinterpret_cast<int*>"),
+            ("port/fast3d/gfx_opengl.cpp",
+             "max(width, 1U)", "max(width, (uint32_t)1)"),
+            ("port/fast3d/gfx_opengl.cpp",
+             "max(height, 1U)", "max(height, (uint32_t)1)")):
+        with open(path) as f:
+            text = f.read()
+        with open(path, "w") as f:
+            f.write(text.replace(old, new))
+
 def generated_includes():
     """Pastas dos headers gerados pelo build do host."""
     dirs = sorted({root for root, _, files in os.walk(".")
@@ -64,7 +78,8 @@ def compile_one(item):
     src = os.path.join(entry["directory"], entry["file"])
     obj = f"{OUT}/obj/{i:04d}.o"
     cxx = src.endswith((".cpp", ".cc"))
-    cmd = [CC[:-3] + "g++" if cxx else CC, *BASE, *project_flags(entry), *EXTRA, *SDK_INC, "-c", src, "-o", obj]
+    extra_cxx = ["-fpermissive"] if cxx else []
+    cmd = [CC[:-3] + "g++" if cxx else CC, *extra_cxx, *BASE, *project_flags(entry), *EXTRA, *SDK_INC, "-c", src, "-o", obj]
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     return os.path.relpath(src), r.returncode, r.stderr
 
@@ -73,9 +88,9 @@ LIBS = ["SDL2", "SDL2main", "gskit", "dmakit", "ps2_drivers", "audsrv",
 LIB_DIRS = [f"{SDK}/ee/lib", f"{SDK}/ports/lib",
             os.environ.get("GSKIT", "/usr/local/ps2dev/gsKit") + "/lib"]
 
-def link(count, has_cxx):
+def link(indexes, has_cxx):
     """Tenta gerar o ELF e lista os simbolos que faltam."""
-    objs = [f"{OUT}/obj/{i:04d}.o" for i in range(count)]
+    objs = [f"{OUT}/obj/{i:04d}.o" for i in indexes]
     libs = [f"-l{n}" for n in LIBS
             if any(os.path.exists(f"{d}/lib{n}.a") for d in LIB_DIRS)]
     cmd = [CC[:-3] + "g++" if has_cxx else CC,
@@ -101,6 +116,8 @@ def main():
         sys.exit("Nenhum arquivo C/C++ encontrado")
     os.makedirs(f"{OUT}/obj", exist_ok=True)
     patch_platform()
+    if os.path.isdir("port/fast3d"):
+        patch_cpp()
     EXTRA.extend(generated_includes())
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         results = list(pool.map(compile_one, enumerate(entries)))
@@ -120,8 +137,9 @@ def main():
         for src, _, log in failed:
             f.write(f"===== {src}\n{log}\n")
     print("\n".join(summary[:35]))
-    if not failed:
-        link(len(entries), any(e["file"].endswith((".cpp", ".cc")) for e in entries))
+    ok = [i for i, r in enumerate(results) if r[1] == 0]
+    if ok:
+        link(ok, any(e["file"].endswith((".cpp", ".cc")) for e in entries))
 
 if __name__ == "__main__":
     main()
