@@ -63,15 +63,42 @@ def compile_one(item):
     i, entry = item
     src = os.path.join(entry["directory"], entry["file"])
     obj = f"{OUT}/obj/{i:04d}.o"
-    cmd = [CC, *BASE, *project_flags(entry), *EXTRA, *SDK_INC, "-c", src, "-o", obj]
+    cxx = src.endswith((".cpp", ".cc"))
+    cmd = [CC[:-3] + "g++" if cxx else CC, *BASE, *project_flags(entry), *EXTRA, *SDK_INC, "-c", src, "-o", obj]
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     return os.path.relpath(src), r.returncode, r.stderr
 
+LIBS = ["SDL2", "SDL2main", "gskit", "dmakit", "ps2_drivers", "audsrv",
+        "patches", "padx", "mtap", "z", "m"]
+LIB_DIRS = [f"{SDK}/ee/lib", f"{SDK}/ports/lib",
+            os.environ.get("GSKIT", "/usr/local/ps2dev/gsKit") + "/lib"]
+
+def link(count, has_cxx):
+    """Tenta gerar o ELF e lista os simbolos que faltam."""
+    objs = [f"{OUT}/obj/{i:04d}.o" for i in range(count)]
+    libs = [f"-l{n}" for n in LIBS
+            if any(os.path.exists(f"{d}/lib{n}.a") for d in LIB_DIRS)]
+    cmd = [CC[:-3] + "g++" if has_cxx else CC,
+           f"-T{SDK}/ee/startup/linkfile", "-G0",
+           *[f"-L{d}" for d in LIB_DIRS], "-Wl,-zmax-page-size=128",
+           *objs, "-Wl,--start-group", *libs, "-Wl,--end-group",
+           "-o", f"{OUT}/pd.elf"]
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    missing = sorted(set(re.findall(
+        r"undefined references? to [`']([^'\n]+)'", r.stderr)))
+    status = "ELF gerado" if r.returncode == 0 else "falhou"
+    with open(f"{OUT}/link.txt", "w") as f:
+        f.write(f"Link: {status}\nBibliotecas: {' '.join(libs)}\n"
+                f"Simbolos faltando: {len(missing)}\n\n"
+                + "\n".join(missing)
+                + "\n\n===== saida do linker\n" + r.stderr[-200000:])
+    print(f"Link: {status}, {len(missing)} simbolos faltando")
+
 def main():
     with open(sys.argv[1]) as f:
-        entries = [e for e in json.load(f) if e["file"].endswith(".c")]
+        entries = [e for e in json.load(f) if e["file"].endswith((".c", ".cpp", ".cc"))]
     if not entries:
-        sys.exit("Nenhum arquivo .c encontrado")
+        sys.exit("Nenhum arquivo C/C++ encontrado")
     os.makedirs(f"{OUT}/obj", exist_ok=True)
     patch_platform()
     EXTRA.extend(generated_includes())
@@ -93,6 +120,8 @@ def main():
         for src, _, log in failed:
             f.write(f"===== {src}\n{log}\n")
     print("\n".join(summary[:35]))
+    if not failed:
+        link(len(entries), any(e["file"].endswith((".cpp", ".cc")) for e in entries))
 
 if __name__ == "__main__":
     main()
