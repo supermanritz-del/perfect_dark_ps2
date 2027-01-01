@@ -1,0 +1,32 @@
+name: PS2 build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  ps2:
+    runs-on: ubuntu-latest
+    container: ps2dev/ps2dev:latest
+    steps:
+      # A imagem (Alpine) não traz make; instalar antes do checkout por causa do git
+      - name: Instalar dependencias
+        run: apk add --no-cache build-base make cmake git python3 sdl2-dev zlib-dev mesa-dev
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      # Configura para o host só para descobrir fontes, includes e defines
+      - name: Gerar compile_commands.json
+        run: cmake -S . -B build-host -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Compilar com o ps2sdk
+        run: python3 ps2/build.py build-host/compile_commands.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ps2-relatorio
+          path: ps2-out/*.txt
+          if-no-files-found: warn
